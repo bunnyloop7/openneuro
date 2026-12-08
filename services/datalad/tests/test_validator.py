@@ -2,12 +2,15 @@ import asyncio
 
 import pytest
 
+from datalad_service.broker import BROKER_IDLE_TIMEOUT
 from datalad_service.tasks.validator import (
+    VALIDATOR_TIMEOUT,
+    run_and_decode,
     sanitize_age,
     sanitize_subject_metadata,
     validate_dataset_deno_call,
 )
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from types import SimpleNamespace
 
 
@@ -91,3 +94,33 @@ async def test_validator_bad_json(new_dataset, mock_validator_crash):
     logger.exception = Mock()
     await validate_dataset_deno_call(new_dataset.path, 'HEAD', logger)
     assert logger.exception.called
+
+
+def test_validator_timeout_configuration():
+    assert VALIDATOR_TIMEOUT > 60 * 60
+    assert BROKER_IDLE_TIMEOUT > VALIDATOR_TIMEOUT * 1000
+
+
+async def test_run_and_decode_timeout(monkeypatch):
+    kill = Mock()
+    wait = AsyncMock()
+
+    async def slow_communicate():
+        await asyncio.sleep(10)
+        return (b'{}', b'')
+
+    async def fake_subprocess(*args, **kwargs):
+        return SimpleNamespace(kill=kill, wait=wait, communicate=slow_communicate)
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', fake_subprocess)
+
+    logger = MockLogger()
+    logger.info = Mock()
+    logger.error = Mock()
+    logger.exception = Mock()
+
+    result = await run_and_decode(['deno', 'run'], logger, timeout=0.01)
+    assert result is None
+    kill.assert_called_once()
+    wait.assert_awaited_once()
+    logger.error.assert_called_once()
